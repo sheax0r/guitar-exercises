@@ -36,10 +36,9 @@
   let typed = $state('');
   let typeError = $state(false);
   let input = $state<HTMLInputElement | null>(null);
-  let advanceTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastRingAt = -Infinity; // last mic frame with a clear pitch in it
 
   function endSession(soft: boolean) {
-    clearTimeout(advanceTimer);
     const report = exercise.getReport();
     if (soft) onComplete(report);
     else onAbort(report);
@@ -59,7 +58,6 @@
   });
 
   function nextPrompt() {
-    clearTimeout(advanceTimer);
     flash = [];
     lastCorrect = null;
     awaitingAdvance = false;
@@ -79,9 +77,21 @@
     if (correct) correctCount += 1;
     else incorrectCount += 1;
     awaitingAdvance = true;
-    // Right answers move on by themselves; wrong ones wait (the mic waits a moment).
-    if (correct || mic) advanceTimer = setTimeout(() => { if (!paused && awaitingAdvance) nextPrompt(); }, correct ? 700 : 1600);
   }
+
+  // Right answers move on by themselves; wrong ones wait for the player (the
+  // mic moves on hands-free). 'play' holds long enough to see the answer, and
+  // the mic also waits until the string has been quiet for QUIET_MS, so a
+  // ringing note can't answer the next prompt. Resuming restarts the hold.
+  const QUIET_MS = 300;
+  $effect(() => {
+    if (!awaitingAdvance || paused || !(lastCorrect || mic)) return;
+    let timer = setTimeout(function advance() {
+      if (Date.now() - lastRingAt < QUIET_MS) timer = setTimeout(advance, 50);
+      else nextPrompt();
+    }, variant === 'name' ? 700 : lastCorrect ? 1500 : 3000);
+    return () => clearTimeout(timer);
+  });
 
   // 'name': type the note and press Enter (Enter again moves on).
   function submitTyped(e: SubmitEvent) {
@@ -134,7 +144,7 @@
       const p = currentPrompt;
       const result = exercise.submitAnswer({ midi });
       showPlayResult(result.correct, p.accepted.find(a => pitchOf(a.string, a.fret) === midi) ?? null);
-    }, { sensitivity: untrack(() => micSensitivity), deviceId })
+    }, { sensitivity: untrack(() => micSensitivity), deviceId, onTuner: (r) => { if (r) lastRingAt = Date.now(); } })
       .then((l) => {
         if (cancelled) { l.stop(); return; }
         micListener = l;
@@ -145,7 +155,6 @@
     return () => { cancelled = true; micListener?.stop(); micListener = null; };
   });
   $effect(() => { micListener?.setSensitivity(micSensitivity); });
-  $effect(() => () => clearTimeout(advanceTimer));
 
   const highlights = $derived<Highlight[]>(
     paused || !currentPrompt ? []
