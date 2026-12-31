@@ -320,7 +320,7 @@ describe('SessionScreen — chord-tone targeting (untimed, click)', () => {
     // Dm7's 3rd nearest E at 1/0 is F at 1/1.
     await fireEvent.click(hit(1, 1));
     expect(container.querySelector('.ok')!.textContent).toBe('✓ 1');
-    await new Promise(r => setTimeout(r, 800));
+    await new Promise(r => setTimeout(r, 1600));
     expect(container.textContent).toContain('G7');
     // G7's 7th is F again: staying on 1/1 is right, so 1/0 is wrong.
     await fireEvent.click(hit(1, 0));

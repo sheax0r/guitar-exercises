@@ -3,6 +3,7 @@
   import Fretboard, { type Highlight } from './Fretboard.svelte';
   import SessionShell from './SessionShell.svelte';
   import MicSettings from './MicSettings.svelte';
+  import { HOLD_MS, holdThenAdvance } from './holdAnswer';
   import { NoteNamesExercise, parseNoteName } from '../exercise/notenames/NoteNamesExercise';
   import type { NoteNamesConfig, NoteNamesPrompt } from '../exercise/notenames/types';
   import type { ExerciseReport } from '../exercise/types';
@@ -80,17 +81,12 @@
   }
 
   // Right answers move on by themselves; wrong ones wait for the player (the
-  // mic moves on hands-free). 'play' holds long enough to see the answer, and
-  // the mic also waits until the string has been quiet for QUIET_MS, so a
-  // ringing note can't answer the next prompt. Resuming restarts the hold.
-  const QUIET_MS = 300;
+  // mic moves on hands-free, once the note has rung out). Resuming restarts
+  // the hold.
   $effect(() => {
     if (!awaitingAdvance || paused || !(lastCorrect || mic)) return;
-    let timer = setTimeout(function advance() {
-      if (Date.now() - lastRingAt < QUIET_MS) timer = setTimeout(advance, 50);
-      else nextPrompt();
-    }, variant === 'name' ? 700 : lastCorrect ? 1500 : 3000);
-    return () => clearTimeout(timer);
+    const holdMs = variant === 'name' ? 700 : lastCorrect ? HOLD_MS.correct : HOLD_MS.wrong;
+    return holdThenAdvance(holdMs, () => lastRingAt, nextPrompt);
   });
 
   // 'name': type the note and press Enter (Enter again moves on).

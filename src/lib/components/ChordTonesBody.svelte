@@ -3,6 +3,7 @@
   import Fretboard, { type Highlight } from './Fretboard.svelte';
   import SessionShell from './SessionShell.svelte';
   import MicSettings from './MicSettings.svelte';
+  import { HOLD_MS, holdThenAdvance } from './holdAnswer';
   import { ChordTonesExercise } from '../exercise/chordtones/ChordTonesExercise';
   import type { ChordTonesConfig, ChordTonesPrompt, ChordTonesReport } from '../exercise/chordtones/types';
   import { progressionChords } from '../music/progressions';
@@ -45,10 +46,9 @@
   let paused = $state(false);
   let beat = $state<number | null>(null);
   let needsTap = $state(false);
-  let advanceTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastRingAt = -Infinity; // last mic frame with a clear pitch in it (not our drone)
 
   function endSession(soft: boolean) {
-    clearTimeout(advanceTimer);
     const report = exercise.getReport();
     if (soft) onComplete(report);
     else onAbort(report);
@@ -80,7 +80,6 @@
 
   // --- Prompts -------------------------------------------------------------
   function advance() {
-    clearTimeout(advanceTimer);
     if (currentPrompt && !exercise.isAnswered()) incorrectCount += 1; // missed change
     flash = [];
     lastCorrect = null;
@@ -102,10 +101,15 @@
     if (correct) correctCount += 1;
     else incorrectCount += 1;
     flash = shownAnswer;
-    // Untimed: a right answer moves on by itself; a wrong one waits for a click
-    // (or a moment, with the mic). Timed: the next change moves on.
-    if (!timed && (correct || mic)) advanceTimer = setTimeout(() => { if (!paused) advance(); }, correct ? 700 : 1600);
   }
+
+  // Untimed: a right answer moves on by itself; a wrong one waits for a click
+  // (the mic moves on hands-free, once the note has rung out). Resuming
+  // restarts the hold. Timed: the next change moves on.
+  $effect(() => {
+    if (timed || lastCorrect === null || paused || !(lastCorrect || mic)) return;
+    return holdThenAdvance(lastCorrect ? HOLD_MS.correct : HOLD_MS.wrong, () => lastRingAt, advance);
+  });
 
   function handleSelect(pos: Pos) {
     if (paused || !currentPrompt) return;
@@ -194,7 +198,11 @@
       if (paused || !currentPrompt || exercise.isAnswered()) return;
       const result = exercise.submitMicNote(midi);
       judged(result.correct, result.correctAnswers.map(a => mark(a, result.correct ? 'user-correct' : 'correct-flash')));
-    }, { sensitivity: untrack(() => micSensitivity), deviceId, onTuner: (r) => { if (showTuner) tuner = r; } })
+    }, { sensitivity: untrack(() => micSensitivity), deviceId, onTuner: (r) => {
+      if (showTuner) tuner = r;
+      // The drone (octave 3, see midiForDrone) may reach the mic and never stops.
+      if (r && !(config.backing === 'drone' && r.note === `${shown?.chordRoot}3`)) lastRingAt = Date.now();
+    } })
       .then((l) => {
         if (cancelled) { l.stop(); return; }
         micListener = l;
