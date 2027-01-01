@@ -3,6 +3,7 @@
   import Fretboard, { type Highlight } from './Fretboard.svelte';
   import SessionShell from './SessionShell.svelte';
   import MicSettings from './MicSettings.svelte';
+  import { HOLD_MS, holdThenAdvance } from './holdAnswer';
   import { CagedExercise } from '../exercise/caged/CagedExercise';
   import type { CagedConfig, CagedPrompt, CagedReport } from '../exercise/caged/types';
   import { CAGED_ORDER, CHORD_DISPLAY, chordName, type CagedShape, type Pos } from '../music/caged';
@@ -45,7 +46,7 @@
   // Mic input (find-tones only): same plumbing as Play the Shape.
   let micError = $state<string | null>(null);
   let lastHeard = $state<string | null>(null);
-  let micAdvanceTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastRingAt = -Infinity; // last time the mic heard the guitar
   let micSensitivity = $state(untrack(() => config.micSensitivity));
   let micDeviceId = $state(untrack(() => config.micDeviceId));
   let micDevices = $state<Array<{ deviceId: string; label: string }>>([]);
@@ -67,7 +68,7 @@
       if (result.correct) litCorrect = [...litCorrect, result.correctAnswers[0]];
       else promptHadWrong = true;
       finishIfComplete(result.promptComplete);
-    }, { sensitivity: untrack(() => micSensitivity), deviceId, onTuner: (r) => { if (showTuner) tuner = r; } })
+    }, { sensitivity: untrack(() => micSensitivity), deviceId, onTuner: (r) => { if (showTuner) tuner = r; if (r) lastRingAt = Date.now(); } })
       .then((l) => {
         if (cancelled) { l.stop(); return; }
         micListener = l;
@@ -75,7 +76,7 @@
         listAudioInputs().then((d) => { micDevices = d; });
       })
       .catch(() => { micError = 'Microphone unavailable — use clicks instead.'; });
-    return () => { cancelled = true; micListener?.stop(); micListener = null; clearTimeout(micAdvanceTimer); };
+    return () => { cancelled = true; micListener?.stop(); micListener = null; };
   });
   $effect(() => { micListener?.setSensitivity(micSensitivity); });
 
@@ -141,7 +142,7 @@
       else promptHadWrong = true;
       finishIfComplete(result.promptComplete);
       if (!result.promptComplete) armStrum();
-    }, { sensitivity: untrack(() => micSensitivity), deviceId, onRecording: () => { strumState = 'recording'; } })
+    }, { sensitivity: untrack(() => micSensitivity), deviceId, onRecording: () => { strumState = 'recording'; }, onLoud: () => { lastRingAt = Date.now(); } })
       .then((c) => {
         if (cancelled) { c.stop(); return; }
         strumCap = c;
@@ -150,7 +151,7 @@
         listAudioInputs().then((d) => { micDevices = d; });
       })
       .catch(() => { micError = 'Microphone unavailable — use clicks instead.'; });
-    return () => { cancelled = true; strumCap?.stop(); strumCap = null; clearTimeout(micAdvanceTimer); };
+    return () => { cancelled = true; strumCap?.stop(); strumCap = null; };
   });
   $effect(() => { strumCap?.setSensitivity(micSensitivity); });
 
@@ -174,7 +175,6 @@
   });
 
   function nextPrompt() {
-    clearTimeout(micAdvanceTimer);
     litCorrect = [];
     wrongFlash = null;
     awaitingAdvance = false;
@@ -213,11 +213,14 @@
     else correctCount += 1;
     awaitingAdvance = true;
     wrongFlash = null;
-    if (config.inputMode === 'mic') {
-      clearTimeout(micAdvanceTimer);
-      micAdvanceTimer = setTimeout(() => { if (awaitingAdvance && !paused) nextPrompt(); }, 1600);
-    }
   }
+
+  // Click mode advances on the next click-anywhere; the mic moves on hands-free,
+  // once the note or chord has rung out (clicking still works). Resuming restarts the hold.
+  $effect(() => {
+    if (!awaitingAdvance || paused || config.inputMode !== 'mic') return;
+    return holdThenAdvance(HOLD_MS.correct, () => lastRingAt, nextPrompt);
+  });
 
   function pickName(shape: CagedShape | null, root: Note | null) {
     if (paused || awaitingAdvance) return;
