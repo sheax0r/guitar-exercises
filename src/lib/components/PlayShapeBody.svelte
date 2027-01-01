@@ -13,6 +13,7 @@
   import { loadPrefs, updatePrefs } from '../storage/prefs';
   import { startPitchListener, listAudioInputs, type PitchListener } from '../audio/pitch';
   import MicSettings from './MicSettings.svelte';
+  import { HOLD_MS, holdThenAdvance } from './holdAnswer';
 
   type Props = {
     config: PlayShapeConfig;
@@ -55,7 +56,7 @@
   // reached for the fixed-fingering octave (enforced by the start screen).
   let micError = $state<string | null>(null);
   let lastHeard = $state<string | null>(null);
-  let micAdvanceTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastRingAt = -Infinity; // last mic frame with a clear pitch in it (not our drone)
   // In-session mic settings, adjustable from the pause overlay.
   let micSensitivity = $state(untrack(() => config.micSensitivity));
   let micDeviceId = $state(untrack(() => config.micDeviceId));
@@ -81,7 +82,11 @@
       // "advance" trigger. In mic mode advance is driven by the timer below.
       if (paused || awaitingAdvance) return;
       handleMic(midi);
-    }, { sensitivity: untrack(() => micSensitivity), deviceId, onTuner: (r) => { if (showTuner) tuner = r; } })
+    }, { sensitivity: untrack(() => micSensitivity), deviceId, onTuner: (r) => {
+      if (showTuner) tuner = r;
+      // The drone (octave 3, see midiForDrone) may reach the mic and never stops.
+      if (r && !(config.drone && r.note === `${currentPrompt?.rootNote}3`)) lastRingAt = Date.now();
+    } })
       .then((l) => {
         if (cancelled) { l.stop(); return; }
         micListener = l;
@@ -90,7 +95,7 @@
         listAudioInputs().then((d) => { micDevices = d; });
       })
       .catch(() => { micError = 'Microphone unavailable — use clicks instead.'; });
-    return () => { cancelled = true; micListener?.stop(); micListener = null; clearTimeout(micAdvanceTimer); };
+    return () => { cancelled = true; micListener?.stop(); micListener = null; };
   });
 
   // Apply sensitivity changes live (no mic restart).
@@ -117,7 +122,6 @@
   });
 
   function nextPrompt() {
-    clearTimeout(micAdvanceTimer);
     litCorrect = [];
     wrongFlash = null;
     hintPositions = [];
@@ -185,15 +189,14 @@
     awaitingAdvance = true;
     wrongFlash = null;
     hintPositions = [];
-    // Click mode advances on the next click-anywhere; mic mode has no click,
-    // so advance on a short timer (clicking still works as a fallback).
-    if (config.inputMode === 'mic') {
-      clearTimeout(micAdvanceTimer);
-      micAdvanceTimer = setTimeout(() => {
-        if (awaitingAdvance && !paused) nextPrompt();
-      }, 1600);
-    }
   }
+
+  // Click mode advances on the next click-anywhere; the mic moves on hands-free,
+  // once the last note has rung out (clicking still works). Resuming restarts the hold.
+  $effect(() => {
+    if (!awaitingAdvance || paused || config.inputMode !== 'mic') return;
+    return holdThenAdvance(HOLD_MS.correct, () => lastRingAt, nextPrompt);
+  });
 
   const highlights = $derived<Highlight[]>(
     paused

@@ -108,10 +108,10 @@ export interface StrumCapture {
 }
 
 // Opens the mic and feeds a TakeCapture. onTake gets each finished take;
-// onRecording reports when a take starts.
+// onRecording reports when a take starts; onLoud, every block over the floor.
 export async function startStrumCapture(
   onTake: (data: Float32Array, sampleRate: number) => void,
-  opts: { sensitivity?: number; deviceId?: string | null; onRecording?: () => void } = {}
+  opts: { sensitivity?: number; deviceId?: string | null; onRecording?: () => void; onLoud?: () => void } = {}
 ): Promise<StrumCapture> {
   const ctx = getAudioContext();
   if (!ctx) throw new Error('audio context unavailable');
@@ -126,7 +126,9 @@ export async function startStrumCapture(
   sink.gain.value = 0; // the processor must reach the destination to run; keep it silent
   let wasRecording = false;
   proc.onaudioprocess = e => {
-    const take = cap.push(e.inputBuffer.getChannelData(0));
+    const block = e.inputBuffer.getChannelData(0);
+    if (rms(block) >= cap.floor) opts.onLoud?.();
+    const take = cap.push(block);
     if (cap.recording && !wasRecording) opts.onRecording?.();
     wasRecording = cap.recording;
     if (take) onTake(take, ctx.sampleRate);
